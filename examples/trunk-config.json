@@ -1,0 +1,18 @@
+{
+  "phone_number": "+40300000000",
+  "label": "Numarul meu Voxbee",
+  "provider": "sip_trunk",
+  "inbound_trunk_config": {
+    "media_encryption": "disabled",
+    "remote_domains": ["atena.voxbee.ro"]
+  },
+  "outbound_trunk_config": {
+    "address": "atena.voxbee.ro",
+    "transport": "tcp",
+    "media_encryption": "disabled",
+    "credentials": {
+      "username": "INLOCUIESTE_CU_USERNAME_VOXBEE",
+      "password": "INLOCUIESTE_CU_PASSWORD_VOXBEE"
+    }
+  }
+}

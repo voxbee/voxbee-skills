@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxbee Softphone</title>
+<!--
+  Voxbee Softphone — telefon WebRTC într-un singur fișier (JsSIP + STUN), pentru o extensie Voxbee PBX (FusionPBX).
+  Portat din softphone-ul Voxbee CRM. Licență MIT.
+
+  Configurare: completează formularul (se ține doar în sessionStorage-ul tabului) sau pune valorile în CONFIG mai jos.
+  Servește fișierul prin HTTPS (sau http://localhost) — browserul cere context securizat pentru microfon.
+-->
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#15171a; --muted:#646b75; --line:#dde1e6; --brand:#f5a300; --ok:#1f9d55; --bad:#d64545; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111317; --card:#1a1d22; --text:#eef0f3; --muted:#9aa2ad; --line:#2b3038; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:380px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:12px; }
+  h1 { font-size:18px; margin:0 0 4px; } .muted { color:var(--muted); font-size:13px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 2px; }
+  input { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:transparent; color:inherit; font:inherit; }
+  button { font:inherit; border:0; border-radius:10px; padding:10px 12px; cursor:pointer; background:var(--line); color:var(--text); }
+  button.primary { background:var(--brand); color:#111; font-weight:600; } button.ok { background:var(--ok); color:#fff; } button.bad { background:var(--bad); color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  .row { display:flex; gap:8px; margin-top:10px; } .row > * { flex:1; }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:10px; } .pad button { padding:14px 0; font-size:18px; }
+  .status { display:inline-flex; align-items:center; gap:6px; font-size:13px; } .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+  .dot.on { background:var(--ok); } .dot.err { background:var(--bad); }
+  .call { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; } .call b { font-size:17px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Voxbee Softphone</h1>
+    <span class="status"><span id="dot" class="dot"></span><span id="status">neconectat</span></span>
+    <details id="cfgBox" open>
+      <summary>Cont SIP</summary>
+      <label>Domeniu centrală (ex. firma.server.voxbee.ro)</label><input id="domain" autocomplete="off">
+      <label>Extensie</label><input id="ext" autocomplete="username" inputmode="numeric">
+      <label>Parolă extensie</label><input id="pw" type="password" autocomplete="current-password">
+      <label>WebSocket (gol = wss://&lt;domeniu&gt;:7443)</label><input id="ws" autocomplete="off">
+      <label>STUN (gol = implicit Voxbee)</label><input id="stun" autocomplete="off">
+      <div class="row"><button class="primary" id="connect">Conectează</button><button id="disconnect" disabled>Deconectează</button></div>
+    </details>
+  </div>
+
+  <div class="card">
+    <input id="number" placeholder="Număr sau extensie" inputmode="tel">
+    <div class="pad" id="pad"></div>
+    <div class="row"><button class="ok" id="dial" disabled>Sună</button></div>
+    <div id="calls"></div>
+  </div>
+  <p class="muted">Microfonul se cere la primul apel. Pentru transfer: în timpul apelului scrii extensia sau coada în câmpul de sus și apeși „Transferă”.</p>
+</main>
+
+<audio id="remote" autoplay></audio>
+<script type="module">
+import JsSIP from "https://cdn.jsdelivr.net/npm/jssip@3.13.8/+esm";
+
+// ── Configurare implicită (poți pune valorile aici în loc de formular) ─────────────────────────
+const CONFIG = {
+  domain: "", extension: "", password: "", wsServer: "",
+  // STUN self-hosted Voxbee: cu STUN-ul Google, din unele rețele strângerea ICE rămânea agățată → apel mut.
+  stun: "stun:taxi.voxbee.ro:3478",
+};
+
+const $ = (id) => document.getElementById(id);
+let ua = null;
+let cfg = null; // configul curent (cu parola) — doar în scope-ul modulului, nu pe window
+const calls = new Map(); // id -> { session, number, direction, state, muted }
+
+function setStatus(text, kind) {
+  $("status").textContent = text;
+  $("dot").className = "dot" + (kind === "on" ? " on" : kind === "err" ? " err" : "");
+  $("dial").disabled = kind !== "on";
+}
+
+function media(stun) {
+  return {
+    mediaConstraints: { audio: true, video: false },
+    rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
+    pcConfig: { iceServers: [{ urls: stun }] },
+  };
+}
+
+function loadForm() {
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem("voxbee-softphone") || "{}"); } catch {}
+  for (const [id, key] of [["domain","domain"],["ext","extension"],["ws","wsServer"],["stun","stun"]]) {
+    $(id).value = saved[key] ?? CONFIG[key] ?? "";
+  }
+  $("pw").value = CONFIG.password || "";
+}
+
+function readForm() {
+  const domain = $("domain").value.trim();
+  const cfg = {
+    domain, extension: $("ext").value.trim(), password: $("pw").value,
+    wsServer: $("ws").value.trim() || (domain ? `wss://${domain}:7443` : ""),
+    stun: $("stun").value.trim() || CONFIG.stun,
+  };
+  // parola NU se salvează nicăieri
+  try { sessionStorage.setItem("voxbee-softphone", JSON.stringify({ domain, extension: cfg.extension, wsServer: $("ws").value.trim(), stun: $("stun").value.trim() })); } catch {}
+  return cfg;
+}
+
+function connect() {
+  const next = readForm();
+  if (!next.domain || !next.extension || !next.password) { setStatus("completează domeniul, extensia și parola", "err"); return; }
+  disconnect();
+  cfg = next;
+  const socket = new JsSIP.WebSocketInterface(cfg.wsServer);
+  ua = new JsSIP.UA({
+    sockets: [socket],
+    uri: `sip:${cfg.extension}@${cfg.domain}`,
+    password: cfg.password,
+    authorization_user: cfg.extension,
+    realm: cfg.domain,
+    register: true,
+    // reconectare automată a WebSocket-ului cu backoff
+    connection_recovery_min_interval: 2,
+    connection_recovery_max_interval: 30,
+  });
+  ua.on("connecting", () => setStatus("se conectează…"));
+  ua.on("registered", () => { setStatus(`înregistrat — ${cfg.extension}`, "on"); $("cfgBox").open = false; });
+  ua.on("unregistered", () => setStatus("neînregistrat"));
+  ua.on("registrationFailed", (e) => {
+    setStatus(`înregistrare eșuată: ${e.cause || ""}`, "err");
+    $("connect").disabled = false; // poți corecta parola și reîncerca
+  });
+  ua.on("disconnected", () => { if (ua) setStatus("reconectare…"); });
+  ua.on("newRTCSession", onSession);
+  ua.start();
+  $("connect").disabled = true; $("disconnect").disabled = false;
+}
+
+function disconnect() {
+  if (!ua) return;
+  const old = ua; ua = null;
+  try { old.stop(); } catch {}
+  calls.clear(); stopRing(); render();
+  setStatus("neconectat");
+  $("connect").disabled = false; $("disconnect").disabled = true;
+}
+
+function onSession({ session }) {
+  const id = Math.random().toString(36).slice(2, 10);
+  const uri = session.remote_identity?.uri?.toString?.() || "";
+  const number = (uri.match(/sip:([^@;]+)/) || [])[1] || uri;
+  const call = { id, session, number, name: session.remote_identity?.display_name || "", direction: session.direction,
+                 state: session.direction === "incoming" ? "sună" : "se apelează", muted: false };
+  calls.set(id, call);
+
+  session.on("accepted", () => { call.state = "în apel"; stopRing(); render(); });
+  session.on("confirmed", () => attachAudio(call));
+  const done = () => {
+    calls.delete(id);
+    if (![...calls.values()].some((c) => c.direction === "incoming" && c.state === "sună")) stopRing();
+    const active = [...calls.values()].find((c) => c.state === "în apel");
+    if (active) attachAudio(active); else $("remote").srcObject = null;
+    render();
+  };
+  session.on("ended", done); session.on("failed", done);
+
+  if (call.direction === "incoming") ring(call);
+  render();
+}
+
+// un singur <audio> pentru apelul activ: la fiecare answer / unhold / închidere îl legăm de apelul curent
+function attachAudio(c) {
+  const pc = c.session.connection;
+  if (!pc) return;
+  const stream = new MediaStream();
+  pc.getReceivers().forEach((r) => r.track && stream.addTrack(r.track));
+  $("remote").srcObject = stream;
+}
+
+// sonerie (WebAudio, fără fișier) până se răspunde / respinge / închide apelantul
+let ringTimer = null, audioCtx = null;
+function startRing() {
+  if (ringTimer) return;
+  try { audioCtx = audioCtx || new AudioContext(); } catch { return; }
+  const beep = () => {
+    for (const t of [0, 0.4]) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = 440; g.gain.value = 0.15;
+      o.connect(g).connect(audioCtx.destination);
+      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.3);
+    }
+  };
+  beep(); ringTimer = setInterval(beep, 3000);
+}
+function stopRing() { clearInterval(ringTimer); ringTimer = null; }
+
+function ring(call) {
+  startRing();
+  if ("Notification" in window && Notification.permission === "granted") {
+    try { new Notification(`📞 ${call.name || call.number}`, { body: "Apel primit", tag: call.id }); } catch {}
+  }
+}
+
+function holdOthers(exceptId) {
+  for (const c of calls.values()) {
+    if (c.id !== exceptId && c.state === "în apel") { try { c.session.hold(); c.state = "în așteptare"; } catch {} }
+  }
+}
+
+const actions = {
+  answer(c) {
+    if (c.state !== "sună") return; // dublu-click
+    holdOthers(c.id);
+    try { c.session.answer(media(cfg.stun)); c.state = "în apel"; } catch (e) { console.error("answer", e); }
+    stopRing();
+  },
+  hangup(c) { try { c.session.terminate(); } catch {} },
+  hold(c) {
+    try {
+      if (c.state === "în așteptare") { holdOthers(c.id); c.session.unhold(); c.state = "în apel"; attachAudio(c); }
+      else { c.session.hold(); c.state = "în așteptare"; }
+    } catch (e) { console.error("hold", e); }
+  },
+  mute(c) {
+    try { c.muted ? c.session.unmute({ audio: true }) : c.session.mute({ audio: true }); c.muted = !c.muted; }
+    catch (e) { console.error("mute", e); }
+  },
+  // transfer orb (SIP REFER) spre extensie / coadă / număr — centrala preia apelul
+  transfer(c) {
+    const target = $("number").value.replace(/[\s()-]/g, "");
+    if (!target) { alertLine("scrie întâi extensia sau coada în câmpul de sus"); return; }
+    try {
+      c.session.refer(target, { eventHandlers: { requestFailed: () => alertLine("transferul a eșuat"), failed: () => alertLine("transferul a eșuat") } });
+    } catch { alertLine("transferul a eșuat"); }
+  },
+};
+
+function alertLine(msg) { setStatus(msg, "err"); setTimeout(() => ua?.isRegistered() && setStatus(`înregistrat — ${cfg.extension}`, "on"), 4000); }
+
+function dial() {
+  const n = $("number").value.replace(/[\s()-]/g, "");
+  if (!ua || !n) return;
+  holdOthers(null);
+  try { ua.call(n.includes("@") ? n : `sip:${n}@${cfg.domain}`, media(cfg.stun)); } catch (e) { console.error("call", e); }
+}
+
+function dtmf(tone) {
+  const active = [...calls.values()].find((c) => c.state === "în apel");
+  if (active) { try { active.session.sendDTMF(tone); } catch {} } else { $("number").value += tone; }
+}
+
+function render() {
+  const box = $("calls"); box.innerHTML = "";
+  for (const c of calls.values()) {
+    const el = document.createElement("div"); el.className = "call";
+    const who = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = c.name || c.number; who.append(b);
+    const st = document.createElement("div"); st.className = "muted";
+    st.textContent = `${c.direction === "incoming" ? "primit" : "efectuat"} · ${c.state}${c.muted ? " · microfon oprit" : ""}${c.name ? " · " + c.number : ""}`;
+    who.append(st); el.append(who);
+    const row = document.createElement("div"); row.className = "row";
+    const btn = (label, cls, fn) => { const x = document.createElement("button"); x.textContent = label; if (cls) x.className = cls; x.onclick = () => { fn(c); render(); }; row.append(x); };
+    if (c.direction === "incoming" && c.state === "sună") btn("Răspunde", "ok", actions.answer);
+    if (c.state === "în apel" || c.state === "în așteptare") {
+      btn(c.state === "în așteptare" ? "Reia" : "Hold", "", actions.hold);
+      btn(c.muted ? "Pornește mic." : "Mute", "", actions.mute);
+      btn("Transferă", "", actions.transfer);
+    }
+    btn(c.state === "sună" ? "Respinge" : "Închide", "bad", actions.hangup);
+    el.append(row); box.append(el);
+  }
+}
+
+// tastatura
+for (const k of ["1","2","3","4","5","6","7","8","9","*","0","#"]) {
+  const b = document.createElement("button"); b.textContent = k; b.onclick = () => dtmf(k); $("pad").append(b);
+}
+$("connect").onclick = () => { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); connect(); };
+$("disconnect").onclick = disconnect;
+$("dial").onclick = dial;
+$("number").addEventListener("keydown", (e) => { if (e.key === "Enter") dial(); });
+window.addEventListener("beforeunload", disconnect);
+loadForm();
+</script>
+</body>
+</html>
