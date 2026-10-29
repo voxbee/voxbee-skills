@@ -6,7 +6,7 @@ NU infrastructură internă). Trei familii, fiecare în `skills/<nume>/SKILL.md`
 - `voxbee-elevenlabs-*` — agent ElevenLabs direct pe SIP trunk Voxbee.
 - `voxbee-pbx-*` — centrala **Voxbee PBX** (FusionPBX) prin `voxbee_api` (sursa: `../voxbee-fusionpbx-api`, privat):
   agent AI prin extensie cu `dial_string` + REFER la coadă, comutare pe time condition, CDR/transcrieri,
-  softphone (`voxbee-pbx-softphone/assets`, portat din `../voxbee-freecrm/src/sip`).
+  softphone (`voxbee-pbx-softphone/assets`, portat din fostul FreeCRM, acum arhivat în `../_arhiva/voxbee-freecrm/src/sip`).
 - `voxbee-3cx-*` — 3CX găzduit (XAPI v20), **beta**: redirecționare External spre numărul agentului.
 
 Reguli:
