@@ -4,3 +4,7 @@
 node_modules/
 # snapshot-uri locale ale skill-urilor (conțin configurația centralei)
 .voxbee/
+
+# artefacte scoase din iCloud (node_modules.nosync etc.)
+*.nosync
+*.nosync/

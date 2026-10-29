@@ -91,3 +91,6 @@ Voxbee: [office@voxbee.ro](mailto:office@voxbee.ro) · ElevenLabs: [help.elevenl
 ## Licență
 
 [MIT](LICENSE)
+
+## Proiecte vecine și legături (29.10.2026)
+Public (GitHub). Cheamă API-urile `../voxbee-fusionpbx-api` (recepție AI, program, softphone, apeluri) și ElevenLabs; 3CX = beta. Nu conține secrete; exemplele folosesc chei de tenant predate din `../clients/*`.
