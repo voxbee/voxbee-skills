@@ -12,7 +12,7 @@ Cod open-source (MIT), în `assets/`:
 | `assets/softphone.html` | softphone complet într-un singur fișier (JsSIP din CDN). Îl deschizi și merge. |
 | `assets/useSip.ts` | store React (zustand + JsSIP) pentru integrare în aplicația ta: apeluri multiple cu auto-hold, mute, DTMF, transfer REFER, reconectare. |
 
-Același cod rulează în CRM-ul Voxbee, în producție.
+Codul a rulat în producție în fostul CRM Voxbee (produs închis în octombrie 2026) și se întreține aici.
 
 ## Ce îi trebuie
 
